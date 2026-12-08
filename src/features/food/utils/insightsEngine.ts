@@ -1,5 +1,7 @@
 import { SODIUM_LIMIT_MG } from '../../../core/profile/calculations'
-import type { BmiCategory, FoodEntry, HealthTargets, UserProfile } from '../../../core/types'
+import { classifyGeminiError, generateGeminiJson, isAbortError } from '../../../core/ai/gemini'
+import { storage } from '../../../core/storage'
+import { DEFAULT_GEMINI_MODEL, type BmiCategory, type FoodEntry, type GeminiModel, type HealthTargets, type UserProfile } from '../../../core/types'
 import { EMPTY_TOTALS, lastNDays, rangeStats, totalsByDate } from '../analytics'
 
 export interface FoodImpactAnalysis {
@@ -125,20 +127,38 @@ export interface HealthInsightsReport {
     statusText: string
   }
   bmiGuidance: string
+  /** "What's Working Well" (Gemini schema field: whatIsWorking). */
   workingWell: string[]
   areasToImprove: string[]
+  /** Actionable swaps (Gemini schema field: filipinoSwaps). */
   swaps: FilipinoSwap[]
+  /** Concise personalized coach summary (AI only; local engine leaves it undefined). */
+  coachSummary?: string
+  /** Gemini model that produced the report, when provider === 'gemini'. */
+  model?: string
+  /** Set when AI was requested but the local analyzer was used instead. */
+  fallback?: InsightsFallback
+}
+
+export type InsightsFallbackReason = 'offline' | 'rate-limit' | 'invalid-key' | 'model-unavailable' | 'network' | 'bad-response' | 'unknown'
+
+export interface InsightsFallback {
+  reason: InsightsFallbackReason
+  message: string
 }
 
 export interface InsightsGeneratorOptions {
-  /** Optional Gemini API key for future AI-powered personalized coaching. */
+  /** BYOK Google AI Studio key. When absent, the local offline analyzer is used. */
   geminiApiKey?: string
-  geminiModel?: string
+  geminiModel?: GeminiModel
   signal?: AbortSignal
 }
 
 export interface InsightsEngine {
-  generate(context: InsightsContext, options?: InsightsGeneratorOptions): Promise<HealthInsightsReport>
+  generate(
+    context: InsightsContext,
+    options?: InsightsGeneratorOptions & { forceRefresh?: boolean },
+  ): Promise<HealthInsightsReport>
 }
 
 const BMI_GUIDANCE: Record<BmiCategory, string> = {
@@ -393,27 +413,277 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
   }
 }
 
+// ----------------------------------------------------------------------------
+// Gemini AI coaching (BYOK) + per-date/log-signature cache
+// ----------------------------------------------------------------------------
+
+/** Raw structured JSON returned by Gemini (responseMimeType: application/json). */
+interface GeminiInsightsJson {
+  coachSummary: string
+  whatIsWorking: string[]
+  areasToImprove: string[]
+  filipinoSwaps: { trigger: string; swap: string; reason: string }[]
+}
+
+const AI_CACHE_LIMIT = 12
+
+/** Small, stable string hash (FNV-1a) used for cache signatures. */
+function hashString(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function weekEntriesFor(ctx: InsightsContext): FoodEntry[] {
+  const weekSet = new Set(lastNDays(ctx.endDate, 7))
+  return ctx.entries.filter((e) => weekSet.has(e.date))
+}
+
 /**
- * Future AI Hook: Async recommendation generator.
- * Uses the local deterministic Filipino nutrition engine by default.
- * When `options.geminiApiKey` is supplied in the future, this interface can
- * request deeper personalized coaching from Gemini and fall back locally on error.
+ * Signature of everything that affects the AI answer: selected date, model,
+ * targets/profile biometrics, and the last 7 days of logs. Any change to a
+ * logged meal (add / edit serving / delete) produces a new signature.
+ */
+export function insightsCacheKey(ctx: InsightsContext, model: GeminiModel): string {
+  const t = ctx.targets
+  const p = ctx.profile
+  const logs = weekEntriesFor(ctx)
+    .map((e) => `${e.id}:${e.date}:${e.mealType}:${e.calories}:${e.protein}:${e.carbs}:${e.fat}:${e.sodium}`)
+    .sort()
+    .join('|')
+  const profileSig = `${p.age}:${p.sex}:${p.weightKg}:${p.heightCm}:${p.activity}:${t.calorieTarget}:${t.proteinG}:${t.carbsG}:${t.fatG}:${t.sodiumMg}`
+  return `${ctx.endDate}|${model}|${hashString(profileSig + '#' + logs)}`
+}
+
+type AiCache = Record<string, HealthInsightsReport>
+
+function readAiCache(): AiCache {
+  const raw = storage.get('aiInsightsCache')
+  return raw && typeof raw === 'object' ? (raw as AiCache) : {}
+}
+
+function writeAiCache(key: string, report: HealthInsightsReport) {
+  const cache = readAiCache()
+  cache[key] = report
+  // Keep only the most recent entries to bound localStorage usage.
+  const trimmed = Object.entries(cache)
+    .sort(([, a], [, b]) => b.generatedAt.localeCompare(a.generatedAt))
+    .slice(0, AI_CACHE_LIMIT)
+  storage.set('aiInsightsCache', Object.fromEntries(trimmed))
+}
+
+/** Returns a cached AI report for this exact date + log signature, if any. */
+export function getCachedAiInsights(ctx: InsightsContext, model: GeminiModel = DEFAULT_GEMINI_MODEL): HealthInsightsReport | null {
+  return readAiCache()[insightsCacheKey(ctx, model)] ?? null
+}
+
+const COACH_SYSTEM_INSTRUCTION = `You are "Kalusugan Coach", a friendly, evidence-based nutrition coach for Filipino adults.
+Rules:
+- Use WHO Asia-Pacific BMI cutoffs (<18.5 underweight, 18.5-22.9 normal, 23.0-24.9 overweight, >=25.0 obese).
+- Base every point ONLY on the provided targets and logged meals. Cite real numbers and real dish names from the logs.
+- Recommend practical, affordable Filipino foods and swaps (e.g. half rice + extra gulay, brewed barako instead of 3-in-1, tinola/sinigang, grilled isda, monggo, kamote, saba).
+- Keep sodium under the provided daily limit; call out toyo/patis/bagoong, instant noodles and cured meats when relevant.
+- Be encouraging and non-judgmental. No medical diagnoses; suggest consulting a doctor or RND only for clear red flags.
+- If few days are logged, say so and keep advice general but still Filipino-specific.
+- Each list item is one short sentence (max ~30 words). Give 2-5 items per list and 2-4 swaps.
+- coachSummary: 2-3 sentences, second person, mention their BMI category goal.`
+
+function buildCoachPrompt(ctx: InsightsContext, local: HealthInsightsReport): string {
+  const { profile, targets, endDate } = ctx
+  const week = lastNDays(endDate, 7)
+  const weekEntries = weekEntriesFor(ctx)
+  const byDate = totalsByDate(weekEntries)
+  const days = week.map((date) => {
+    const t = byDate.get(date)
+    const meals = weekEntries
+      .filter((e) => e.date === date)
+      .map((e) => ({
+        meal: e.mealType,
+        food: e.name,
+        serving: e.servingSize,
+        kcal: e.calories,
+        protein_g: e.protein,
+        carbs_g: e.carbs,
+        fat_g: e.fat,
+        sodium_mg: e.sodium,
+        tags: e.healthTags,
+      }))
+    return {
+      date,
+      logged: meals.length > 0,
+      totals: t
+        ? { kcal: Math.round(t.calories), protein_g: Math.round(t.protein), carbs_g: Math.round(t.carbs), fat_g: Math.round(t.fat), sodium_mg: Math.round(t.sodium) }
+        : null,
+      meals,
+    }
+  })
+
+  // Name is intentionally omitted — only the biometrics needed for coaching are sent.
+  const payload = {
+    user: {
+      age: profile.age,
+      sex: profile.sex,
+      ethnicity: profile.ethnicity,
+      activityLevel: profile.activity,
+      weightKg: profile.weightKg,
+      heightCm: profile.heightCm,
+      bmi: Number(targets.bmi.toFixed(1)),
+      bmiCategoryAsiaPacific: targets.bmiCategory,
+    },
+    dailyTargets: {
+      calories: targets.calorieTarget,
+      calorieAdjustmentVsTDEE: targets.calorieAdjustment,
+      protein_g: targets.proteinG,
+      carbs_g: targets.carbsG,
+      fat_g: targets.fatG,
+      sodiumLimit_mg: targets.sodiumMg,
+    },
+    selectedDate: endDate,
+    loggedDays: local.loggedDaysCount,
+    last7Days: days,
+    offlineAnalyzerFindings: {
+      whatIsWorking: local.workingWell,
+      areasToImprove: local.areasToImprove,
+    },
+  }
+
+  return `Analyze this user's last 7 days of logged Filipino meals against their targets and return personalized coaching.
+The offlineAnalyzerFindings are rule-based hints; confirm, refine, or correct them using the actual data.
+
+DATA:
+${JSON.stringify(payload)}`
+}
+
+const cleanList = (v: unknown, max: number): string[] =>
+  Array.isArray(v)
+    ? v
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, max)
+    : []
+
+function toReport(json: GeminiInsightsJson, local: HealthInsightsReport, model: GeminiModel): HealthInsightsReport {
+  const workingWell = cleanList(json.whatIsWorking, 6)
+  const areasToImprove = cleanList(json.areasToImprove, 6)
+  const swaps: FilipinoSwap[] = (Array.isArray(json.filipinoSwaps) ? json.filipinoSwaps : [])
+    .filter((s) => s && typeof s.swap === 'string' && s.swap.trim())
+    .slice(0, 4)
+    .map((s, i) => ({
+      id: `ai-swap-${i}`,
+      trigger: String(s.trigger ?? '').trim() || 'Based on your logs',
+      swap: s.swap.trim(),
+      reason: String(s.reason ?? '').trim(),
+    }))
+  const coachSummary = typeof json.coachSummary === 'string' ? json.coachSummary.trim() : ''
+
+  if (!coachSummary && workingWell.length === 0 && swaps.length === 0) {
+    throw new Error('Gemini response did not contain usable insights.')
+  }
+
+  return {
+    ...local,
+    provider: 'gemini',
+    model,
+    generatedAt: new Date().toISOString(),
+    coachSummary: coachSummary || undefined,
+    workingWell: workingWell.length ? workingWell : local.workingWell,
+    areasToImprove,
+    swaps: swaps.length ? swaps : local.swaps,
+    fallback: undefined,
+  }
+}
+
+async function generateGeminiInsights(
+  ctx: InsightsContext,
+  local: HealthInsightsReport,
+  apiKey: string,
+  model: GeminiModel,
+  signal?: AbortSignal,
+): Promise<HealthInsightsReport> {
+  const { data, modelUsed } = await generateGeminiJson<GeminiInsightsJson>({
+    apiKey,
+    model,
+    systemInstruction: COACH_SYSTEM_INSTRUCTION,
+    prompt: buildCoachPrompt(ctx, local),
+    temperature: 0.5,
+    signal,
+    buildSchema: (Type) => ({
+      type: Type.OBJECT,
+      properties: {
+        coachSummary: { type: Type.STRING, description: '2-3 sentence personalized summary.' },
+        whatIsWorking: { type: Type.ARRAY, items: { type: Type.STRING } },
+        areasToImprove: { type: Type.ARRAY, items: { type: Type.STRING } },
+        filipinoSwaps: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              trigger: { type: Type.STRING, description: 'The logged habit or food that prompts this swap.' },
+              swap: { type: Type.STRING, description: 'The concrete Filipino swap to make.' },
+              reason: { type: Type.STRING, description: 'Why it helps, with numbers where possible.' },
+            },
+            required: ['trigger', 'swap', 'reason'],
+            propertyOrdering: ['trigger', 'swap', 'reason'],
+          },
+        },
+      },
+      required: ['coachSummary', 'whatIsWorking', 'areasToImprove', 'filipinoSwaps'],
+      propertyOrdering: ['coachSummary', 'whatIsWorking', 'areasToImprove', 'filipinoSwaps'],
+    }),
+  })
+  try {
+    return toReport(data, local, modelUsed)
+  } catch (err) {
+    throw Object.assign(new Error(err instanceof Error ? err.message : 'Bad Gemini response'), { kind: 'bad-response' })
+  }
+}
+
+const FALLBACK_MESSAGES: Record<InsightsFallbackReason, string> = {
+  offline: "You're offline, so these insights come from the offline analyzer. Refresh when you're back online for AI coaching.",
+  'rate-limit': 'Gemini rate limit or free-tier quota reached. Showing offline analyzer results — try Refresh AI Insights in a minute.',
+  'invalid-key': 'Gemini rejected your API key. Showing offline analyzer results — check or replace the key in Profile & About.',
+  'model-unavailable': 'The selected Gemini model is not available for your key. Showing offline analyzer results — try another model in Profile & About.',
+  network: 'Could not reach the Gemini API. Showing offline analyzer results — check your connection and refresh.',
+  'bad-response': 'Gemini returned an unexpected response. Showing offline analyzer results — try refreshing.',
+  unknown: 'Gemini AI coaching is temporarily unavailable. Showing offline analyzer results.',
+}
+
+/**
+ * Async recommendation generator.
+ * - No key → local deterministic Filipino nutrition analyzer.
+ * - Key present → Gemini structured-JSON coaching (cached per date + log signature).
+ * - Offline / rate-limit / network / bad response → local analyzer with a `fallback` explanation.
+ * Abort errors are re-thrown so callers can ignore superseded requests.
  */
 export async function generateHealthInsights(
   context: InsightsContext,
-  options?: InsightsGeneratorOptions,
+  options?: InsightsGeneratorOptions & { forceRefresh?: boolean },
 ): Promise<HealthInsightsReport> {
   const localReport = generateLocalInsights(context)
+  const apiKey = options?.geminiApiKey?.trim()
+  if (!apiKey) return localReport
 
-  if (!options?.geminiApiKey) {
-    return localReport
+  const model = options?.geminiModel ?? DEFAULT_GEMINI_MODEL
+  const cacheKey = insightsCacheKey(context, model)
+  if (!options?.forceRefresh) {
+    const cached = readAiCache()[cacheKey]
+    if (cached) return cached
   }
 
-  // Extension point for future Gemini API integration:
-  // Build a compact prompt from `context` + `localReport`, call Gemini's
-  // generateContent endpoint with `options.signal`, parse structured JSON,
-  // and return `{ ...parsed, provider: 'gemini' }`. Fall back to `localReport` on failure.
-  return localReport
+  try {
+    const report = await generateGeminiInsights(context, localReport, apiKey, model, options?.signal)
+    writeAiCache(cacheKey, report)
+    return report
+  } catch (err) {
+    if (isAbortError(err)) throw err
+    const kind = (err as { kind?: string }).kind === 'bad-response' ? 'bad-response' : classifyGeminiError(err).kind
+    const reason: InsightsFallbackReason = kind === 'no-key' ? 'unknown' : kind
+    return { ...localReport, fallback: { reason, message: FALLBACK_MESSAGES[reason] } }
+  }
 }
 
 export const insightsEngine: InsightsEngine = {

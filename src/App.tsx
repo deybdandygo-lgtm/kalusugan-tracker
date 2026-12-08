@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState } from 'react'
+import { useGeminiSettings } from './core/ai/useGeminiSettings'
 import AppShell from './core/layout/AppShell'
 import Placeholder from './core/layout/Placeholder'
 import ProfilePage from './core/profile/ProfilePage'
@@ -21,6 +22,7 @@ const CalendarPage = lazy(() => import('./features/food/CalendarPage'))
 export default function App() {
   const { profile, targets, save } = useProfile()
   const { entries, addEntry, removeEntry, scaleEntry, replaceEntries, loadSampleEntries } = useFoodLog()
+  const aiSettings = useGeminiSettings()
   const [date, setDate] = useSelectedDate()
   // Land on the dashboard once a profile exists.
   const [tab, setTab] = useState<TabId>(profile ? 'dashboard' : 'profile')
@@ -52,7 +54,16 @@ export default function App() {
         />
       )}
       {current === 'log' && (
-        <LogFoodPage entries={entries} date={date} onDateChange={setDate} onAdd={addEntry} onRemove={removeEntry} />
+        <LogFoodPage
+          entries={entries}
+          date={date}
+          onDateChange={setDate}
+          onAdd={addEntry}
+          onRemove={removeEntry}
+          geminiApiKey={aiSettings.apiKey}
+          geminiModel={aiSettings.model}
+          onOpenSettings={() => setTab('profile')}
+        />
       )}
       {current === 'calendar' && targets && (
         <Suspense fallback={<Placeholder title="Loading charts…" />}>
@@ -60,7 +71,16 @@ export default function App() {
         </Suspense>
       )}
       {current === 'insights' && profile && targets && (
-        <InsightsPage profile={profile} targets={targets} entries={entries} date={date} onLogMeal={() => setTab('log')} />
+        <InsightsPage
+          profile={profile}
+          targets={targets}
+          entries={entries}
+          date={date}
+          onLogMeal={() => setTab('log')}
+          geminiApiKey={aiSettings.apiKey}
+          geminiModel={aiSettings.model}
+          onOpenSettings={() => setTab('profile')}
+        />
       )}
       {current === 'profile' && (
         <ProfilePage
@@ -69,6 +89,7 @@ export default function App() {
           onSave={save}
           onImportBackup={handleImportBackup}
           onLoadSampleWeek={handleLoadSampleWeek}
+          aiSettings={aiSettings}
         />
       )}
     </AppShell>

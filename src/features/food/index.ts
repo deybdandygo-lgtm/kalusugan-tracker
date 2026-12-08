@@ -6,6 +6,14 @@ export { useFoodLog, useSelectedDate, todayIsoDate, shiftDate } from './useFoodL
 export { FILIPINO_FOODS, FOOD_CATEGORIES, type FilipinoFoodItem, type FoodCategory } from './filipinoFoods'
 export { generateSampleWeekEntries } from './utils/sampleData'
 export {
+  analyzeMealPhoto,
+  compressMealPhoto,
+  type CompressedPhoto,
+  type DetectedMealItem,
+  type MealPhotoAnalysisResult,
+  type PhotoConfidence,
+} from './utils/mealPhotoAnalyzer'
+export {
   analyzeFoodImpact,
   generateHealthInsights,
   insightsEngine,

@@ -1,4 +1,8 @@
 import type { ActivityLevel, BiologicalSex, Ethnicity, FoodEntry, FoodSource, MealType, UserProfile } from '../types'
+import { PRIVATE_STORAGE_KEYS } from './index'
+
+/** Field names that must never be written to (or read from) a backup file. */
+const PRIVATE_FIELD_NAMES = new Set<string>([...PRIVATE_STORAGE_KEYS, 'kalusugan:geminiApiKey', 'apiKey'])
 
 export interface BackupPayload {
   version: 1
@@ -11,7 +15,7 @@ const VALID_SEX: BiologicalSex[] = ['male', 'female']
 const VALID_ETHNICITY: Ethnicity[] = ['filipino-asian', 'other-asian', 'non-asian']
 const VALID_ACTIVITY: ActivityLevel[] = ['sedentary', 'light', 'moderate', 'very-active']
 const VALID_MEALS: MealType[] = ['Breakfast', 'Lunch', 'Dinner', 'Meryenda']
-const VALID_SOURCES: FoodSource[] = ['database', 'manual', 'packaged']
+const VALID_SOURCES: FoodSource[] = ['database', 'manual', 'packaged', 'photo-ai']
 
 function triggerDownload(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime })
@@ -26,13 +30,16 @@ function triggerDownload(filename: string, content: string, mime: string) {
 }
 
 export function exportBackupJson(profile: UserProfile | null, foodEntries: FoodEntry[], dateStamp: string) {
+  // Only whitelisted fields are serialized. Private keys (PRIVATE_STORAGE_KEYS,
+  // e.g. kalusugan:geminiApiKey) and AI caches are intentionally never included.
   const payload: BackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
     profile,
     foodEntries,
   }
-  triggerDownload(`kalusugan-backup-${dateStamp}.json`, JSON.stringify(payload, null, 2), 'application/json')
+  const json = JSON.stringify(payload, (k, v) => (PRIVATE_FIELD_NAMES.has(k) ? undefined : v), 2)
+  triggerDownload(`kalusugan-backup-${dateStamp}.json`, json, 'application/json')
 }
 
 function csvCell(value: string | number): string {

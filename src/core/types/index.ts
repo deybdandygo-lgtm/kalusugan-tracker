@@ -27,7 +27,7 @@ export interface HealthTargets {
 }
 
 export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Meryenda'
-export type FoodSource = 'database' | 'manual' | 'packaged'
+export type FoodSource = 'database' | 'manual' | 'packaged' | 'photo-ai'
 
 export interface FoodEntry {
   id: string
@@ -45,3 +45,13 @@ export interface FoodEntry {
 }
 
 export type TabId = 'dashboard' | 'log' | 'calendar' | 'insights' | 'profile'
+
+/** Gemini models selectable in AI settings. First entry is the default. */
+export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash'] as const
+export type GeminiModel = (typeof GEMINI_MODELS)[number]
+export const DEFAULT_GEMINI_MODEL: GeminiModel = 'gemini-4-hydrogen'
+export const FALLBACK_GEMINI_MODEL: GeminiModel = 'gemini-3.8-flash'
+
+export function isGeminiModel(value: unknown): value is GeminiModel {
+  return typeof value === 'string' && (GEMINI_MODELS as readonly string[]).includes(value)
+}

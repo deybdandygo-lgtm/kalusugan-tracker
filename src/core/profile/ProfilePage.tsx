@@ -3,6 +3,8 @@ import { Activity, AlertCircle, Check, Database, Download, Droplets, FileSpreads
 import { exportBackupJson, exportFoodLogCsv, parseBackupJson, type ParsedBackup } from '../storage/backup'
 import type { ActivityLevel, BiologicalSex, BmiCategory, Ethnicity, FoodEntry, HealthTargets, UserProfile } from '../types'
 import { calcTargets } from './calculations'
+import AiSettingsCard from './AiSettingsCard'
+import type { GeminiSettings } from '../ai/useGeminiSettings'
 
 const DEFAULT: UserProfile = {
   name: '',
@@ -84,12 +86,14 @@ export default function ProfilePage({
   onSave,
   onImportBackup,
   onLoadSampleWeek,
+  aiSettings,
 }: {
   profile: UserProfile | null
   entries: FoodEntry[]
   onSave: (p: UserProfile) => void
   onImportBackup: (backup: ParsedBackup) => void
   onLoadSampleWeek: () => number
+  aiSettings?: GeminiSettings
 }) {
   const [form, setForm] = useState<UserProfile>(profile ?? DEFAULT)
   const [saved, setSaved] = useState(false)
@@ -187,6 +191,8 @@ export default function ProfilePage({
       </form>
 
       {live && <Results t={live} />}
+
+      {aiSettings && <AiSettingsCard settings={aiSettings} />}
 
       {/* Data Backup & Sample Week */}
       <section className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">

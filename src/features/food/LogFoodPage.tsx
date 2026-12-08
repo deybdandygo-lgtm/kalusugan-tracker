@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
-import { Barcode, Check, ChevronDown, Coffee, Cookie, Moon, PenLine, Plus, Search, Sun, Trash2, UtensilsCrossed } from 'lucide-react'
-import type { FoodEntry, MealType } from '../../core/types'
+import { Barcode, Camera, Check, ChevronDown, Coffee, Cookie, Moon, PenLine, Plus, Search, Sun, Trash2, UtensilsCrossed } from 'lucide-react'
+import type { FoodEntry, GeminiModel, MealType } from '../../core/types'
 import { FILIPINO_FOODS, FOOD_CATEGORIES, type FilipinoFoodItem, type FoodCategory } from './filipinoFoods'
 import FoodImpactDetail from './FoodImpactDetail'
 import PackagedPanel from './PackagedPanel'
+import PhotoAiPanel from './PhotoAiPanel'
 
-type LogMode = 'database' | 'manual' | 'packaged'
+type LogMode = 'database' | 'manual' | 'packaged' | 'photo'
 const MULTIPLIERS = [0.5, 1, 1.5, 2] as const
 
 const MEALS: { id: MealType; icon: typeof Sun }[] = [
@@ -344,12 +345,18 @@ export default function LogFoodPage({
   onDateChange,
   onAdd,
   onRemove,
+  geminiApiKey,
+  geminiModel,
+  onOpenSettings,
 }: {
   entries: FoodEntry[]
   date: string
   onDateChange: (d: string) => void
   onAdd: (entry: Omit<FoodEntry, 'id'>) => void
   onRemove: (id: string) => void
+  geminiApiKey?: string
+  geminiModel?: GeminiModel
+  onOpenSettings?: () => void
 }) {
   const setDate = onDateChange
   const [mealType, setMealType] = useState<MealType>('Breakfast')
@@ -381,6 +388,15 @@ export default function LogFoodPage({
   const handleAddPackaged = (entry: Omit<FoodEntry, 'id' | 'date' | 'mealType'>, mult: number) => {
     onAdd({ ...entry, date, mealType })
     setLastAdded(`${entry.name} (${mult}x) added to ${mealType}`)
+  }
+
+  const handleAddPhotoItems = (items: Omit<FoodEntry, 'id' | 'date' | 'mealType'>[]) => {
+    items.forEach((item) => onAdd({ ...item, date, mealType }))
+    setLastAdded(
+      items.length === 1
+        ? `${items[0].name} added to ${mealType} via Photo AI`
+        : `${items.length} items added to ${mealType} via Photo AI`,
+    )
   }
 
   return (
@@ -460,12 +476,30 @@ export default function LogFoodPage({
           >
             <Barcode size={16} /> Packaged / Barcode (Auto Mode)
           </button>
+          <button
+            type="button"
+            onClick={() => setMode('photo')}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition ${
+              mode === 'photo' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Camera size={16} /> Photo AI
+          </button>
         </div>
 
         {mode === 'database' && <DatabaseSearchPanel mealType={mealType} onAdd={handleAddDatabase} />}
         {mode === 'manual' && <ManualFoodPanel mealType={mealType} onAdd={handleAddManual} />}
         {mode === 'packaged' && (
           <PackagedPanel mealType={mealType} onMealTypeChange={setMealType} onAdd={handleAddPackaged} />
+        )}
+        {mode === 'photo' && (
+          <PhotoAiPanel
+            mealType={mealType}
+            geminiApiKey={geminiApiKey}
+            geminiModel={geminiModel}
+            onOpenSettings={onOpenSettings}
+            onAddItems={handleAddPhotoItems}
+          />
         )}
       </section>
 
