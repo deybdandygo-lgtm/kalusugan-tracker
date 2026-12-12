@@ -11,6 +11,8 @@ export interface StorageSchema {
   geminiModel: GeminiModel
   /** Cached AI insight reports keyed by date + log signature. */
   aiInsightsCache: Record<string, unknown>
+  /** Whether the user chose to continue in local-only guest mode. */
+  guestMode: boolean
 }
 
 /** Keys that must never leave the browser (excluded from backups/exports). */
@@ -31,6 +33,25 @@ export const storage = {
   remove<K extends keyof StorageSchema>(key: K): void {
     localStorage.removeItem(PREFIX + key)
   },
+}
+
+/**
+ * Reads food entries from `kalusugan:foodEntries` (falling back to any legacy
+ * `kalusugan:foodLogs` key if present) so local data is always preserved.
+ */
+export function getStoredFoodEntries(): FoodEntry[] {
+  const entries = storage.get('foodEntries')
+  if (Array.isArray(entries) && entries.length > 0) return entries
+  try {
+    const legacy = localStorage.getItem(PREFIX + 'foodLogs')
+    if (legacy) {
+      const parsed = JSON.parse(legacy)
+      if (Array.isArray(parsed)) return parsed as FoodEntry[]
+    }
+  } catch {
+    // Ignore malformed legacy data.
+  }
+  return Array.isArray(entries) ? entries : []
 }
 
 // --- Gemini BYOK helpers ----------------------------------------------------
@@ -58,4 +79,26 @@ export function getGeminiModel(): GeminiModel {
 
 export function setGeminiModel(model: GeminiModel): void {
   storage.set('geminiModel', model)
+}
+
+// --- Auth & session cleanup helpers -----------------------------------------
+
+/**
+ * Clears user-specific profile and meal data on sign-out so another user on the
+ * same browser cannot see the previous user's health data.
+ *
+ * Device-level BYOK settings (`kalusugan:geminiApiKey` and `kalusugan:geminiModel`)
+ * are intentionally preserved across sign-out; users can clear the key anytime
+ * from Profile -> Gemini AI Settings.
+ */
+export function clearUserSessionData(): void {
+  storage.remove('profile')
+  storage.remove('foodEntries')
+  storage.remove('aiInsightsCache')
+  storage.remove('guestMode')
+  try {
+    localStorage.removeItem(PREFIX + 'foodLogs')
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
 }

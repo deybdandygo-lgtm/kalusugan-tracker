@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.8.0",
+    "@supabase/supabase-js": "^2.120.0",
     "html5-qrcode": "^2.3.8",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
