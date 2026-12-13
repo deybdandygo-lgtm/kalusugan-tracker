@@ -1,4 +1,13 @@
-import { DEFAULT_GEMINI_MODEL, isGeminiModel, type FoodEntry, type GeminiModel, type UserProfile } from '../types'
+import {
+  DEFAULT_GEMINI_MODEL,
+  isGeminiModel,
+  type ExerciseEntry,
+  type FoodEntry,
+  type GeminiModel,
+  type SleepEntry,
+  type TherapyEntry,
+  type UserProfile,
+} from '../types'
 
 const PREFIX = 'kalusugan:'
 
@@ -6,6 +15,9 @@ const PREFIX = 'kalusugan:'
 export interface StorageSchema {
   profile: UserProfile
   foodEntries: FoodEntry[]
+  exerciseLogs: ExerciseEntry[]
+  sleepLogs: SleepEntry[]
+  therapyLogs: TherapyEntry[]
   /** Private BYOK Google AI Studio key. Never exported in backups. */
   geminiApiKey: string
   geminiModel: GeminiModel
@@ -54,6 +66,54 @@ export function getStoredFoodEntries(): FoodEntry[] {
   return Array.isArray(entries) ? entries : []
 }
 
+/**
+ * Reads exercise logs from `kalusugan:exerciseLogs`.
+ */
+export function getStoredExerciseLogs(): ExerciseEntry[] {
+  const entries = storage.get('exerciseLogs')
+  return Array.isArray(entries) ? entries : []
+}
+
+export function setStoredExerciseLogs(entries: ExerciseEntry[]): void {
+  storage.set('exerciseLogs', entries)
+}
+
+export function clearStoredExerciseLogs(): void {
+  storage.remove('exerciseLogs')
+}
+
+/**
+ * Reads sleep logs from `kalusugan:sleepLogs`.
+ */
+export function getStoredSleepLogs(): SleepEntry[] {
+  const entries = storage.get('sleepLogs')
+  return Array.isArray(entries) ? entries : []
+}
+
+export function setStoredSleepLogs(entries: SleepEntry[]): void {
+  storage.set('sleepLogs', entries)
+}
+
+export function clearStoredSleepLogs(): void {
+  storage.remove('sleepLogs')
+}
+
+/**
+ * Reads mental wellness / therapy logs from `kalusugan:therapyLogs`.
+ */
+export function getStoredTherapyLogs(): TherapyEntry[] {
+  const entries = storage.get('therapyLogs')
+  return Array.isArray(entries) ? entries : []
+}
+
+export function setStoredTherapyLogs(entries: TherapyEntry[]): void {
+  storage.set('therapyLogs', entries)
+}
+
+export function clearStoredTherapyLogs(): void {
+  storage.remove('therapyLogs')
+}
+
 // --- Gemini BYOK helpers ----------------------------------------------------
 
 export function getGeminiApiKey(): string {
@@ -94,6 +154,9 @@ export function setGeminiModel(model: GeminiModel): void {
 export function clearUserSessionData(): void {
   storage.remove('profile')
   storage.remove('foodEntries')
+  storage.remove('exerciseLogs')
+  storage.remove('sleepLogs')
+  storage.remove('therapyLogs')
   storage.remove('aiInsightsCache')
   storage.remove('guestMode')
   try {

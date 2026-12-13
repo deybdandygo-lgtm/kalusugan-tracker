@@ -2,26 +2,37 @@ import { useState, type ReactNode } from 'react'
 import {
   CalendarDays,
   CheckCircle2,
+  Dumbbell,
   HardDrive,
+  HeartHandshake,
   HeartPulse,
   LayoutDashboard,
   Lightbulb,
   Loader2,
   LogIn,
   LogOut,
+  Moon,
+  MoreHorizontal,
   User,
   UtensilsCrossed,
+  X,
 } from 'lucide-react'
 import { SyncStatusBadge, useAuth } from '../auth'
 import type { TabId } from '../types'
 
-const TABS: { id: TabId; label: string; icon: typeof User }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'log', label: 'Log Food', icon: UtensilsCrossed },
-  { id: 'calendar', label: 'Calendar & Trends', icon: CalendarDays },
-  { id: 'insights', label: 'Insights', icon: Lightbulb },
-  { id: 'profile', label: 'Profile & About', icon: User },
+const TABS: { id: TabId; label: string; shortLabel: string; icon: typeof User }[] = [
+  { id: 'dashboard', label: 'Dashboard', shortLabel: 'Dashboard', icon: LayoutDashboard },
+  { id: 'log', label: 'Log Food', shortLabel: 'Food', icon: UtensilsCrossed },
+  { id: 'exercise', label: 'Exercise', shortLabel: 'Exercise', icon: Dumbbell },
+  { id: 'sleep', label: 'Sleep', shortLabel: 'Sleep', icon: Moon },
+  { id: 'therapy', label: 'Therapy / Wellness', shortLabel: 'Wellness', icon: HeartHandshake },
+  { id: 'calendar', label: 'Calendar & Trends', shortLabel: 'Trends', icon: CalendarDays },
+  { id: 'insights', label: 'Insights', shortLabel: 'Insights', icon: Lightbulb },
+  { id: 'profile', label: 'Profile & About', shortLabel: 'Profile', icon: User },
 ]
+
+const MOBILE_PRIMARY_IDS: ReadonlyArray<TabId> = ['dashboard', 'log', 'exercise', 'sleep']
+const MOBILE_MORE_IDS: ReadonlyArray<TabId> = ['therapy', 'calendar', 'insights', 'profile']
 
 export default function AppShell({
   tab,
@@ -36,12 +47,22 @@ export default function AppShell({
 }) {
   const { user, signOut, openSignIn } = useAuth()
   const [signingOut, setSigningOut] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
 
   const handleSignOut = async () => {
     setSigningOut(true)
     await signOut()
     setSigningOut(false)
   }
+
+  const handleSelectTab = (next: TabId) => {
+    setMoreOpen(false)
+    onTab(next)
+  }
+
+  const primaryMobileTabs = TABS.filter((t) => MOBILE_PRIMARY_IDS.includes(t.id))
+  const moreMobileTabs = TABS.filter((t) => MOBILE_MORE_IDS.includes(t.id))
+  const isMoreActive = MOBILE_MORE_IDS.includes(tab)
 
   return (
     <div className="min-h-screen md:flex">
@@ -155,21 +176,76 @@ export default function AppShell({
         <main className="flex-1 p-4 pb-24 md:p-8 md:pb-8">{children}</main>
       </div>
 
-      {/* Mobile bottom nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-10 flex border-t border-slate-200 bg-white md:hidden">
-        {TABS.map(({ id, label, icon: Icon }) => (
+      {/* Mobile More / Wellness drawer */}
+      {moreOpen && (
+        <div className="fixed inset-0 z-20 md:hidden" role="dialog" aria-modal="true" aria-label="More navigation">
+          <button
+            type="button"
+            aria-label="Close menu"
+            onClick={() => setMoreOpen(false)}
+            className="absolute inset-0 bg-slate-900/30 backdrop-blur-[1px]"
+          />
+          <div className="absolute inset-x-0 bottom-14 rounded-t-2xl border-t border-slate-200 bg-white p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                More &amp; Wellness
+              </span>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                aria-label="Close"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {moreMobileTabs.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={locked && id !== 'profile'}
+                  onClick={() => handleSelectTab(id)}
+                  className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition disabled:opacity-40 ${
+                    tab === id ? 'bg-emerald-50 text-emerald-700' : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon size={18} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile bottom nav (4 primary tabs + More drawer for thumb-friendly spacing) */}
+      <nav className="fixed inset-x-0 bottom-0 z-20 flex border-t border-slate-200 bg-white md:hidden">
+        {primaryMobileTabs.map(({ id, shortLabel, icon: Icon }) => (
           <button
             key={id}
-            disabled={locked && id !== 'profile'}
-            onClick={() => onTab(id)}
-            className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] disabled:opacity-40 ${
-              tab === id ? 'text-emerald-700' : 'text-slate-500'
+            type="button"
+            disabled={locked}
+            onClick={() => handleSelectTab(id)}
+            className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-medium disabled:opacity-40 ${
+              tab === id && !moreOpen ? 'text-emerald-700' : 'text-slate-500'
             }`}
           >
             <Icon size={20} />
-            <span className="max-w-full truncate px-0.5">{label.split(' &')[0]}</span>
+            <span className="max-w-full truncate px-0.5">{shortLabel}</span>
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => setMoreOpen((open) => !open)}
+          aria-expanded={moreOpen}
+          className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${
+            moreOpen || isMoreActive ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <MoreHorizontal size={20} />
+          <span>More</span>
+        </button>
       </nav>
     </div>
   )

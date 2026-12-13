@@ -4,16 +4,29 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   CloudOff,
+  Dumbbell,
+  HeartHandshake,
   Lightbulb,
   Loader2,
   MessageCircleHeart,
+  Moon,
   RefreshCw,
   Scale,
   Sparkles,
   WifiOff,
 } from 'lucide-react'
-import type { BmiCategory, FoodEntry, GeminiModel, HealthTargets, UserProfile } from '../../core/types'
+import type {
+  BmiCategory,
+  ExerciseEntry,
+  FoodEntry,
+  GeminiModel,
+  HealthTargets,
+  SleepEntry,
+  TherapyEntry,
+  UserProfile,
+} from '../../core/types'
 import { isAbortError } from '../../core/ai/gemini'
+import { formatSleepDuration } from '../sleep/useSleepLog'
 import { insightsEngine, type HealthInsightsReport, type InsightsContext } from './utils/insightsEngine'
 
 const BMI_BADGE: Record<BmiCategory, { label: string; cls: string }> = {
@@ -27,6 +40,9 @@ export default function InsightsPage({
   profile,
   targets,
   entries,
+  exerciseLogs = [],
+  sleepLogs = [],
+  therapyLogs = [],
   date,
   onLogMeal,
   geminiApiKey,
@@ -36,6 +52,9 @@ export default function InsightsPage({
   profile: UserProfile
   targets: HealthTargets
   entries: FoodEntry[]
+  exerciseLogs?: ExerciseEntry[]
+  sleepLogs?: SleepEntry[]
+  therapyLogs?: TherapyEntry[]
   date: string
   onLogMeal: () => void
   geminiApiKey?: string
@@ -50,7 +69,7 @@ export default function InsightsPage({
 
   /**
    * 1) Render the offline analyzer instantly.
-   * 2) If a key is set and meals are logged, upgrade to Gemini coaching.
+   * 2) If a key is set and any health pillar has logs in the 7-day window, upgrade to Gemini coaching.
    *    The engine serves cached AI reports for an unchanged date + log signature,
    *    so switching tabs does not spend API quota. `force` bypasses the cache.
    */
@@ -59,11 +78,19 @@ export default function InsightsPage({
       abortRef.current?.abort()
       const ctrl = new AbortController()
       abortRef.current = ctrl
-      const ctx: InsightsContext = { profile, targets, entries, endDate: date }
+      const ctx: InsightsContext = {
+        profile,
+        targets,
+        entries,
+        exerciseLogs,
+        sleepLogs,
+        therapyLogs,
+        endDate: date,
+      }
       try {
         const local = await insightsEngine.generate(ctx)
         if (ctrl.signal.aborted) return
-        if (!hasKey || local.loggedDaysCount === 0) {
+        if (!hasKey || !local.hasAnyWeekData) {
           setReport(local)
           setLoading(false)
           setAiLoading(false)
@@ -90,7 +117,7 @@ export default function InsightsPage({
         }
       }
     },
-    [profile, targets, entries, date, hasKey, geminiApiKey, geminiModel],
+    [profile, targets, entries, exerciseLogs, sleepLogs, therapyLogs, date, hasKey, geminiApiKey, geminiModel],
   )
 
   useEffect(() => {
@@ -100,7 +127,7 @@ export default function InsightsPage({
 
   const badge = BMI_BADGE[targets.bmiCategory]
   const isAi = report?.provider === 'gemini'
-  const canRefresh = hasKey && (report?.loggedDaysCount ?? 0) > 0
+  const canRefresh = hasKey && Boolean(report?.hasAnyWeekData)
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -110,7 +137,7 @@ export default function InsightsPage({
             <Lightbulb size={22} className="text-emerald-600" /> Insights &amp; Recommendations
           </h1>
           <p className="text-sm text-slate-600">
-            Daily &amp; 7-day Filipino nutrition coaching tailored to your Asia-Pacific BMI target.
+            Holistic 7-day coaching connecting your Filipino meals, exercise, sleep, and mental wellness.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -154,9 +181,9 @@ export default function InsightsPage({
         </div>
       )}
 
-      {!hasKey && report && report.loggedDaysCount > 0 && (
+      {!hasKey && report && report.hasAnyWeekData && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
-          <span>Want deeper, personalized coaching? Add your own Gemini API key in Profile &amp; About.</span>
+          <span>Want deeper cross-pillar coaching? Add your own Gemini API key in Profile &amp; About.</span>
           {onOpenSettings && (
             <button type="button" onClick={onOpenSettings} className="font-semibold text-emerald-700 hover:underline">
               Set up AI coaching →
@@ -225,9 +252,19 @@ export default function InsightsPage({
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-xl bg-slate-50 p-2.5">
-                    <div className="text-[11px] uppercase text-slate-500">Calories</div>
-                    <div className="text-base font-bold text-slate-900">{report.todaySummary.calories}</div>
-                    <div className="text-[11px] text-slate-400">/ {report.todaySummary.calorieTarget}</div>
+                    <div className="text-[11px] uppercase text-slate-500">
+                      {report.todaySummary.caloriesBurned > 0 ? 'Net kcal' : 'Calories'}
+                    </div>
+                    <div className="text-base font-bold text-slate-900">
+                      {report.todaySummary.caloriesBurned > 0
+                        ? report.todaySummary.netCalories
+                        : report.todaySummary.calories}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {report.todaySummary.caloriesBurned > 0
+                        ? `${report.todaySummary.calories} − ${report.todaySummary.caloriesBurned}`
+                        : `/ ${report.todaySummary.calorieTarget}`}
+                    </div>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-2.5">
                     <div className="text-[11px] uppercase text-slate-500">Protein</div>
@@ -246,6 +283,29 @@ export default function InsightsPage({
                     <div className="text-[11px] text-slate-400">/ {report.todaySummary.sodiumLimit}mg</div>
                   </div>
                 </div>
+                {(report.todaySummary.exerciseMinutes > 0 ||
+                  report.todaySummary.sleepHours !== null ||
+                  report.todaySummary.mood !== null) && (
+                  <div className="flex flex-wrap gap-1.5 text-[11px] font-medium">
+                    {report.todaySummary.exerciseMinutes > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-700">
+                        <Dumbbell size={11} /> {report.todaySummary.exerciseMinutes}m · {report.todaySummary.caloriesBurned} kcal
+                      </span>
+                    )}
+                    {report.todaySummary.sleepHours !== null && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-indigo-700">
+                        <Moon size={11} /> {formatSleepDuration(report.todaySummary.sleepHours)}
+                        {report.todaySummary.sleepQuality !== null ? ` · ${report.todaySummary.sleepQuality}★` : ''}
+                      </span>
+                    )}
+                    {report.todaySummary.mood !== null && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-teal-700">
+                        <HeartHandshake size={11} /> {report.todaySummary.mood}
+                        {report.todaySummary.stressLevel !== null ? ` · Stress ${report.todaySummary.stressLevel}/5` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <p className="text-xs text-slate-600">{report.todaySummary.statusText}</p>
               </div>
             </section>

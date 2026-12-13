@@ -14,5 +14,17 @@ export {
   upsertCloudFoodEntries,
   deleteCloudFoodEntry,
   deleteCloudFoodEntries,
+  fetchCloudExerciseEntries,
+  upsertCloudExerciseEntries,
+  deleteCloudExerciseEntry,
+  deleteCloudExerciseEntries,
+  fetchCloudSleepEntries,
+  upsertCloudSleepEntries,
+  deleteCloudSleepEntry,
+  deleteCloudSleepEntries,
+  fetchCloudTherapyEntries,
+  upsertCloudTherapyEntries,
+  deleteCloudTherapyEntry,
+  deleteCloudTherapyEntries,
 } from './cloudSync'
 export { supabase, isSupabaseConfigured } from './supabaseClient'

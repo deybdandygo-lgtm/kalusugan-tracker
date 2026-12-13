@@ -1,6 +1,31 @@
 import { useMemo, useState } from 'react'
-import { Check, ChevronDown, Coffee, Cookie, Moon, Pencil, Plus, Sun, Trash2, X } from 'lucide-react'
-import type { FoodEntry, HealthTargets, MealType } from '../../core/types'
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Coffee,
+  Cookie,
+  Dumbbell,
+  Flame,
+  HeartHandshake,
+  Moon,
+  Pencil,
+  Plus,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react'
+import type {
+  ExerciseEntry,
+  FoodEntry,
+  HealthTargets,
+  MealType,
+  SleepEntry,
+  TabId,
+  TherapyEntry,
+  TherapyMood,
+} from '../../core/types'
+import { formatSleepDuration } from '../sleep/useSleepLog'
 import DateSwitcher from './DateSwitcher'
 import FoodImpactDetail from './FoodImpactDetail'
 
@@ -31,6 +56,14 @@ const TAG_STYLE: Record<string, string> = {
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10
+
+const MOOD_EMOJI: Record<TherapyMood, string> = {
+  Great: '😄',
+  Good: '🙂',
+  Okay: '😐',
+  Low: '😔',
+  Stressed: '😣',
+}
 
 function ProgressRing({ consumed, target }: { consumed: number; target: number }) {
   const r = 54
@@ -132,19 +165,27 @@ function EditServing({ entry, onApply, onCancel }: { entry: FoodEntry; onApply: 
 export default function DashboardPage({
   targets,
   entries,
+  exerciseLogs = [],
+  sleepLogs = [],
+  therapyLogs = [],
   date,
   onDateChange,
   onScale,
   onRemove,
   onLogMeal,
+  onNavigate,
 }: {
   targets: HealthTargets
   entries: FoodEntry[]
+  exerciseLogs?: ExerciseEntry[]
+  sleepLogs?: SleepEntry[]
+  therapyLogs?: TherapyEntry[]
   date: string
   onDateChange: (d: string) => void
   onScale: (id: string, factor: number) => void
   onRemove: (id: string) => void
   onLogMeal: () => void
+  onNavigate?: (tab: TabId) => void
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [inspectedId, setInspectedId] = useState<string | null>(null)
@@ -164,6 +205,38 @@ export default function DashboardPage({
     [dayEntries],
   )
 
+  const dayExercise = useMemo(() => exerciseLogs.filter((e) => e.date === date), [exerciseLogs, date])
+  const exerciseMinutes = useMemo(() => dayExercise.reduce((s, e) => s + e.durationMinutes, 0), [dayExercise])
+  const caloriesBurned = useMemo(() => dayExercise.reduce((s, e) => s + e.caloriesBurned, 0), [dayExercise])
+
+  const daySleep = useMemo(() => sleepLogs.filter((e) => e.date === date), [sleepLogs, date])
+  const sleepHours = useMemo(
+    () => Math.round(daySleep.reduce((s, e) => s + e.durationHours, 0) * 100) / 100,
+    [daySleep],
+  )
+  const sleepQuality = useMemo(() => {
+    if (daySleep.length === 0) return null
+    return Math.round((daySleep.reduce((s, e) => s + e.quality, 0) / daySleep.length) * 10) / 10
+  }, [daySleep])
+
+  const dayTherapy = useMemo(
+    () =>
+      therapyLogs
+        .filter((e) => e.date === date)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [therapyLogs, date],
+  )
+  const latestMood = dayTherapy[0]?.mood ?? null
+  const avgStress = useMemo(() => {
+    if (dayTherapy.length === 0) return null
+    return Math.round((dayTherapy.reduce((s, e) => s + e.stressLevel, 0) / dayTherapy.length) * 10) / 10
+  }, [dayTherapy])
+
+  const foodIn = Math.round(totals.calories)
+  const adjustedTarget = targets.calorieTarget + caloriesBurned
+  const netCalories = foodIn - caloriesBurned
+  const sleepOnTarget = sleepHours >= 7 && sleepHours <= 9
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-16">
       <header className="space-y-3">
@@ -173,20 +246,48 @@ export default function DashboardPage({
 
       <section className="rounded-2xl bg-white p-5 shadow-sm">
         <div className="flex flex-col items-center gap-6 sm:flex-row">
-          <ProgressRing consumed={totals.calories} target={targets.calorieTarget} />
+          <div className="flex flex-col items-center gap-3">
+            <ProgressRing consumed={foodIn} target={adjustedTarget} />
+            <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-50 px-3 py-2 text-center text-xs">
+              <div>
+                <span className="text-slate-500">Food In</span>{' '}
+                <strong className="text-slate-900">{foodIn}</strong>
+              </div>
+              <span className="text-slate-400">−</span>
+              <div>
+                <span className="text-slate-500">Exercise</span>{' '}
+                <strong className="text-emerald-700">{caloriesBurned}</strong>
+              </div>
+              <span className="text-slate-400">=</span>
+              <div>
+                <span className="text-slate-500">Net</span>{' '}
+                <strong className={netCalories > targets.calorieTarget ? 'text-rose-600' : 'text-slate-900'}>
+                  {netCalories} kcal
+                </strong>
+              </div>
+            </div>
+          </div>
           <div className="w-full flex-1 space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <span className="text-2xl font-bold text-slate-900">{Math.round(totals.calories)}</span>
-                <span className="text-sm text-slate-500"> / {targets.calorieTarget} kcal</span>
+              <div className="flex flex-wrap items-baseline gap-1.5">
+                <span className="text-2xl font-bold text-slate-900">{foodIn}</span>
+                <span className="text-sm text-slate-500">/ {adjustedTarget} kcal</span>
+                {caloriesBurned > 0 && (
+                  <span
+                    title={`Base target ${targets.calorieTarget} kcal + ${caloriesBurned} kcal exercise burned`}
+                    className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700"
+                  >
+                    <Flame size={11} /> +{caloriesBurned} burn
+                  </span>
+                )}
               </div>
-              {totals.calories > targets.calorieTarget ? (
+              {foodIn > adjustedTarget ? (
                 <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
-                  {Math.round(totals.calories - targets.calorieTarget)} kcal over target
+                  {Math.round(foodIn - adjustedTarget)} kcal over target
                 </span>
               ) : (
                 <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                  {Math.round(targets.calorieTarget - totals.calories)} kcal remaining
+                  {Math.round(adjustedTarget - foodIn)} kcal remaining
                 </span>
               )}
             </div>
@@ -195,6 +296,108 @@ export default function DashboardPage({
             <Bar label="Fat" value={totals.fat} target={targets.fatG} unit="g" />
             <Bar label="Sodium" value={totals.sodium} target={targets.sodiumMg} unit="mg" limit />
           </div>
+        </div>
+      </section>
+
+      {/* Today's Holistic Pulse */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
+            Today&apos;s Holistic Pulse
+          </h2>
+          <span className="text-xs text-slate-400">Tap a card to log or inspect</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          {/* Exercise Pulse */}
+          <button
+            type="button"
+            onClick={() => onNavigate?.('exercise')}
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-sm transition hover:border-emerald-300 hover:bg-emerald-50/30"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-emerald-700">
+                <Dumbbell size={14} /> Exercise
+              </div>
+              {dayExercise.length > 0 ? (
+                <>
+                  <div className="text-lg font-bold text-slate-900">
+                    {exerciseMinutes} min <span className="text-sm font-medium text-orange-600">· {caloriesBurned} kcal</span>
+                  </div>
+                  <p className="truncate text-xs text-slate-500">
+                    {dayExercise.length} {dayExercise.length === 1 ? 'workout' : 'workouts'} logged
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="text-sm font-semibold text-slate-700">No workouts yet</div>
+                  <p className="text-xs text-slate-500">Tap to log activity</p>
+                </>
+              )}
+            </div>
+            <ChevronRight size={16} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-emerald-600" />
+          </button>
+
+          {/* Sleep Pulse */}
+          <button
+            type="button"
+            onClick={() => onNavigate?.('sleep')}
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50/30"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-700">
+                <Moon size={14} /> Sleep
+              </div>
+              {daySleep.length > 0 ? (
+                <>
+                  <div className="flex items-baseline gap-1.5 text-lg font-bold text-slate-900">
+                    <span>{formatSleepDuration(sleepHours)}</span>
+                    {sleepQuality !== null && (
+                      <span className="text-xs font-semibold text-amber-600">· {sleepQuality}★</span>
+                    )}
+                  </div>
+                  <p className={`text-xs font-medium ${sleepOnTarget ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {sleepOnTarget ? 'On target (7–9h)' : sleepHours < 7 ? 'Below 7h target' : 'Above 9h target'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="text-sm font-semibold text-slate-700">No sleep logged</div>
+                  <p className="text-xs text-slate-500">Tap to log rest</p>
+                </>
+              )}
+            </div>
+            <ChevronRight size={16} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-indigo-600" />
+          </button>
+
+          {/* Mood / Stress Pulse */}
+          <button
+            type="button"
+            onClick={() => onNavigate?.('therapy')}
+            className="group flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-sm transition hover:border-teal-300 hover:bg-teal-50/30"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-teal-700">
+                <HeartHandshake size={14} /> Mood &amp; Stress
+              </div>
+              {latestMood && avgStress !== null ? (
+                <>
+                  <div className="flex items-center gap-1.5 text-lg font-bold text-slate-900">
+                    <span>{MOOD_EMOJI[latestMood]}</span>
+                    <span>{latestMood}</span>
+                  </div>
+                  <p className={`text-xs font-medium ${avgStress >= 4 ? 'text-rose-600' : 'text-slate-500'}`}>
+                    Stress {avgStress}/5 · {dayTherapy.length} {dayTherapy.length === 1 ? 'check-in' : 'check-ins'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="text-sm font-semibold text-slate-700">No check-in yet</div>
+                  <p className="text-xs text-slate-500">Tap to check in or breathe</p>
+                </>
+              )}
+            </div>
+            <ChevronRight size={16} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-teal-600" />
+          </button>
         </div>
       </section>
 

@@ -21,8 +21,27 @@ import {
   Upload,
 } from 'lucide-react'
 import { SyncStatusBadge, useAuth } from '../auth'
-import { exportBackupJson, exportFoodLogCsv, parseBackupJson, type ParsedBackup } from '../storage/backup'
-import type { ActivityLevel, BiologicalSex, BmiCategory, Ethnicity, FoodEntry, HealthTargets, UserProfile } from '../types'
+import {
+  exportBackupJson,
+  exportExerciseLogCsv,
+  exportFoodLogCsv,
+  exportSleepLogCsv,
+  exportTherapyLogCsv,
+  parseBackupJson,
+  type ParsedBackup,
+} from '../storage/backup'
+import type {
+  ActivityLevel,
+  BiologicalSex,
+  BmiCategory,
+  Ethnicity,
+  ExerciseEntry,
+  FoodEntry,
+  HealthTargets,
+  SleepEntry,
+  TherapyEntry,
+  UserProfile,
+} from '../types'
 import { calcTargets } from './calculations'
 import AiSettingsCard from './AiSettingsCard'
 import type { GeminiSettings } from '../ai/useGeminiSettings'
@@ -104,6 +123,9 @@ function Results({ t }: { t: HealthTargets }) {
 export default function ProfilePage({
   profile,
   entries,
+  exerciseLogs = [],
+  sleepLogs = [],
+  therapyLogs = [],
   onSave,
   onImportBackup,
   onLoadSampleWeek,
@@ -111,6 +133,9 @@ export default function ProfilePage({
 }: {
   profile: UserProfile | null
   entries: FoodEntry[]
+  exerciseLogs?: ExerciseEntry[]
+  sleepLogs?: SleepEntry[]
+  therapyLogs?: TherapyEntry[]
   onSave: (p: UserProfile) => void
   onImportBackup: (backup: ParsedBackup) => void
   onLoadSampleWeek: () => number
@@ -150,7 +175,18 @@ export default function ProfilePage({
       const parts: string[] = []
       if (parsed.profile) parts.push(`profile (${parsed.profile.name})`)
       parts.push(`${parsed.foodEntries.length} food ${parsed.foodEntries.length === 1 ? 'entry' : 'entries'}`)
-      setDataNotice(`Restored ${parts.join(' and ')} from ${file.name}.`)
+      if (parsed.hasExerciseLogs) {
+        parts.push(
+          `${parsed.exerciseLogs.length} exercise ${parsed.exerciseLogs.length === 1 ? 'log' : 'logs'}`,
+        )
+      }
+      if (parsed.hasSleepLogs) {
+        parts.push(`${parsed.sleepLogs.length} sleep ${parsed.sleepLogs.length === 1 ? 'log' : 'logs'}`)
+      }
+      if (parsed.hasTherapyLogs) {
+        parts.push(`${parsed.therapyLogs.length} wellness ${parsed.therapyLogs.length === 1 ? 'log' : 'logs'}`)
+      }
+      setDataNotice(`Restored ${parts.join(', ')} from ${file.name}.`)
     } catch (err) {
       setDataError(err instanceof Error ? err.message : 'Could not import backup file.')
     }
@@ -280,8 +316,11 @@ export default function ProfilePage({
             <Database size={20} className="text-emerald-600" /> Data Backup &amp; Demo Tools
           </h2>
           <p className="text-sm text-slate-600">
-            Your meals are stored locally in this browser ({entries.length} logged {entries.length === 1 ? 'entry' : 'entries'}).
-            Export a backup anytime so you never lose your logs.
+            Your logs are stored locally in this browser ({entries.length} food{' '}
+            {entries.length === 1 ? 'entry' : 'entries'}, {exerciseLogs.length} exercise{' '}
+            {exerciseLogs.length === 1 ? 'log' : 'logs'}, {sleepLogs.length} sleep{' '}
+            {sleepLogs.length === 1 ? 'log' : 'logs'}, {therapyLogs.length} wellness{' '}
+            {therapyLogs.length === 1 ? 'log' : 'logs'}). Export a backup anytime so you never lose your data.
           </p>
         </div>
 
@@ -290,8 +329,8 @@ export default function ProfilePage({
             type="button"
             onClick={() => {
               setDataError(null)
-              exportBackupJson(profile, entries, todayStamp)
-              setDataNotice('Exported JSON backup file.')
+              exportBackupJson(profile, entries, todayStamp, exerciseLogs, sleepLogs, therapyLogs)
+              setDataNotice('Exported JSON backup file (profile, food, exercise, sleep, and wellness logs).')
             }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
           >
@@ -308,7 +347,46 @@ export default function ProfilePage({
             }}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            <FileSpreadsheet size={16} /> Export CSV
+            <FileSpreadsheet size={16} /> Export Food CSV
+          </button>
+
+          <button
+            type="button"
+            disabled={exerciseLogs.length === 0}
+            onClick={() => {
+              setDataError(null)
+              exportExerciseLogCsv(exerciseLogs, todayStamp)
+              setDataNotice(`Exported ${exerciseLogs.length} exercise logs to CSV.`)
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <FileSpreadsheet size={16} /> Export Exercise CSV
+          </button>
+
+          <button
+            type="button"
+            disabled={sleepLogs.length === 0}
+            onClick={() => {
+              setDataError(null)
+              exportSleepLogCsv(sleepLogs, todayStamp)
+              setDataNotice(`Exported ${sleepLogs.length} sleep logs to CSV.`)
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <FileSpreadsheet size={16} /> Export Sleep CSV
+          </button>
+
+          <button
+            type="button"
+            disabled={therapyLogs.length === 0}
+            onClick={() => {
+              setDataError(null)
+              exportTherapyLogCsv(therapyLogs, todayStamp)
+              setDataNotice(`Exported ${therapyLogs.length} wellness logs to CSV.`)
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <FileSpreadsheet size={16} /> Export Wellness CSV
           </button>
 
           <button

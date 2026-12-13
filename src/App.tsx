@@ -18,13 +18,40 @@ import {
   useFoodLog,
   useSelectedDate,
 } from './features/food'
+import { useExerciseLog } from './features/exercise'
+import { useSleepLog } from './features/sleep'
+import { useTherapyLog } from './features/therapy'
 
-// recharts is heavy; only load it when the Calendar & Trends tab opens.
+// recharts is heavy; only load it when Calendar & Trends, Exercise, Sleep, or Therapy opens.
 const CalendarPage = lazy(() => import('./features/food/CalendarPage'))
+const ExercisePage = lazy(() => import('./features/exercise/ExercisePage'))
+const SleepPage = lazy(() => import('./features/sleep/SleepPage'))
+const TherapyPage = lazy(() => import('./features/therapy/TherapyPage'))
 
 function TrackerWorkspace() {
   const { profile, targets, save } = useProfile()
   const { entries, addEntry, removeEntry, scaleEntry, replaceEntries, loadSampleEntries } = useFoodLog()
+  const {
+    entries: exerciseLogs,
+    addEntry: addExerciseEntry,
+    updateEntry: updateExerciseEntry,
+    removeEntry: removeExerciseEntry,
+    replaceEntries: replaceExerciseEntries,
+  } = useExerciseLog()
+  const {
+    entries: sleepLogs,
+    addEntry: addSleepEntry,
+    updateEntry: updateSleepEntry,
+    removeEntry: removeSleepEntry,
+    replaceEntries: replaceSleepEntries,
+  } = useSleepLog()
+  const {
+    entries: therapyLogs,
+    addEntry: addTherapyEntry,
+    updateEntry: updateTherapyEntry,
+    removeEntry: removeTherapyEntry,
+    replaceEntries: replaceTherapyEntries,
+  } = useTherapyLog()
   const { hydrationVersion } = useCloudSync()
   const aiSettings = useGeminiSettings()
   const [date, setDate] = useSelectedDate()
@@ -46,6 +73,15 @@ function TrackerWorkspace() {
   const handleImportBackup = (backup: ParsedBackup) => {
     if (backup.profile) save(backup.profile)
     replaceEntries(backup.foodEntries)
+    if (backup.hasExerciseLogs) {
+      replaceExerciseEntries(backup.exerciseLogs)
+    }
+    if (backup.hasSleepLogs) {
+      replaceSleepEntries(backup.sleepLogs)
+    }
+    if (backup.hasTherapyLogs) {
+      replaceTherapyEntries(backup.therapyLogs)
+    }
   }
 
   const handleLoadSampleWeek = () => {
@@ -61,11 +97,15 @@ function TrackerWorkspace() {
         <DashboardPage
           targets={targets}
           entries={entries}
+          exerciseLogs={exerciseLogs}
+          sleepLogs={sleepLogs}
+          therapyLogs={therapyLogs}
           date={date}
           onDateChange={setDate}
           onScale={scaleEntry}
           onRemove={removeEntry}
           onLogMeal={() => setTab('log')}
+          onNavigate={setTab}
         />
       )}
       {current === 'log' && (
@@ -80,6 +120,43 @@ function TrackerWorkspace() {
           onOpenSettings={() => setTab('profile')}
         />
       )}
+      {current === 'exercise' && profile && (
+        <Suspense fallback={<Placeholder title="Loading exercise tracker…" />}>
+          <ExercisePage
+            entries={exerciseLogs}
+            weightKg={profile.weightKg}
+            date={date}
+            onDateChange={setDate}
+            onAdd={addExerciseEntry}
+            onUpdate={updateExerciseEntry}
+            onRemove={removeExerciseEntry}
+          />
+        </Suspense>
+      )}
+      {current === 'sleep' && profile && (
+        <Suspense fallback={<Placeholder title="Loading sleep tracker…" />}>
+          <SleepPage
+            entries={sleepLogs}
+            date={date}
+            onDateChange={setDate}
+            onAdd={addSleepEntry}
+            onUpdate={updateSleepEntry}
+            onRemove={removeSleepEntry}
+          />
+        </Suspense>
+      )}
+      {current === 'therapy' && profile && (
+        <Suspense fallback={<Placeholder title="Loading wellness tracker…" />}>
+          <TherapyPage
+            entries={therapyLogs}
+            date={date}
+            onDateChange={setDate}
+            onAdd={addTherapyEntry}
+            onUpdate={updateTherapyEntry}
+            onRemove={removeTherapyEntry}
+          />
+        </Suspense>
+      )}
       {current === 'calendar' && targets && (
         <Suspense fallback={<Placeholder title="Loading charts…" />}>
           <CalendarPage entries={entries} targets={targets} date={date} onDateChange={setDate} />
@@ -90,6 +167,9 @@ function TrackerWorkspace() {
           profile={profile}
           targets={targets}
           entries={entries}
+          exerciseLogs={exerciseLogs}
+          sleepLogs={sleepLogs}
+          therapyLogs={therapyLogs}
           date={date}
           onLogMeal={() => setTab('log')}
           geminiApiKey={aiSettings.apiKey}
@@ -101,6 +181,9 @@ function TrackerWorkspace() {
         <ProfilePage
           profile={profile}
           entries={entries}
+          exerciseLogs={exerciseLogs}
+          sleepLogs={sleepLogs}
+          therapyLogs={therapyLogs}
           onSave={save}
           onImportBackup={handleImportBackup}
           onLoadSampleWeek={handleLoadSampleWeek}

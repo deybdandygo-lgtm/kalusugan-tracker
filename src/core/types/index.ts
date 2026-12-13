@@ -44,7 +44,50 @@ export interface FoodEntry {
   healthTags: string[]
 }
 
-export type TabId = 'dashboard' | 'log' | 'calendar' | 'insights' | 'profile'
+export type ExerciseCategory = 'Cardio' | 'Sports' | 'Strength' | 'Daily Activity'
+export type ExerciseIntensity = 'Light' | 'Moderate' | 'Vigorous'
+
+export interface ExerciseEntry {
+  id: string
+  date: string // YYYY-MM-DD
+  activityName: string
+  category: ExerciseCategory
+  durationMinutes: number
+  intensity: ExerciseIntensity
+  caloriesBurned: number
+  notes?: string
+  createdAt: string
+}
+
+export type SleepQuality = 1 | 2 | 3 | 4 | 5
+
+export interface SleepEntry {
+  id: string
+  date: string // YYYY-MM-DD (wake-up date)
+  bedtime: string // HH:MM (24h, e.g. '23:15')
+  wakeTime: string // HH:MM (24h, e.g. '06:45')
+  durationHours: number
+  quality: SleepQuality
+  tags: string[]
+  notes?: string
+  createdAt: string
+}
+
+export type TherapyMood = 'Great' | 'Good' | 'Okay' | 'Low' | 'Stressed'
+export type StressLevel = 1 | 2 | 3 | 4 | 5
+
+export interface TherapyEntry {
+  id: string
+  date: string // YYYY-MM-DD
+  mood: TherapyMood
+  stressLevel: StressLevel
+  triggers: string[]
+  gratitudeOrNote?: string
+  completedBreathingMinutes?: number
+  createdAt: string
+}
+
+export type TabId = 'dashboard' | 'log' | 'exercise' | 'sleep' | 'therapy' | 'calendar' | 'insights' | 'profile'
 
 /** Gemini models selectable in AI settings. First entry is the default. */
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash'] as const

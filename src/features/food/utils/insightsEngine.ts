@@ -1,7 +1,18 @@
 import { SODIUM_LIMIT_MG } from '../../../core/profile/calculations'
 import { classifyGeminiError, generateGeminiJson, isAbortError } from '../../../core/ai/gemini'
 import { storage } from '../../../core/storage'
-import { DEFAULT_GEMINI_MODEL, type BmiCategory, type FoodEntry, type GeminiModel, type HealthTargets, type UserProfile } from '../../../core/types'
+import {
+  DEFAULT_GEMINI_MODEL,
+  type BmiCategory,
+  type ExerciseEntry,
+  type FoodEntry,
+  type GeminiModel,
+  type HealthTargets,
+  type SleepEntry,
+  type TherapyEntry,
+  type TherapyMood,
+  type UserProfile,
+} from '../../../core/types'
 import { EMPTY_TOTALS, lastNDays, rangeStats, totalsByDate } from '../analytics'
 
 export interface FoodImpactAnalysis {
@@ -102,6 +113,9 @@ export interface InsightsContext {
   profile: UserProfile
   targets: HealthTargets
   entries: FoodEntry[]
+  exerciseLogs?: ExerciseEntry[]
+  sleepLogs?: SleepEntry[]
+  therapyLogs?: TherapyEntry[]
   endDate: string // YYYY-MM-DD
 }
 
@@ -117,9 +131,19 @@ export interface HealthInsightsReport {
   generatedAt: string
   periodLabel: string
   loggedDaysCount: number
+  /** True when any of Food, Exercise, Sleep, or Therapy has logs in the 7-day window. */
+  hasAnyWeekData: boolean
   todaySummary: {
     calories: number
     calorieTarget: number
+    caloriesBurned: number
+    adjustedCalorieTarget: number
+    netCalories: number
+    exerciseMinutes: number
+    sleepHours: number | null
+    sleepQuality: number | null
+    mood: TherapyMood | null
+    stressLevel: number | null
     protein: number
     proteinTarget: number
     sodium: number
@@ -181,25 +205,66 @@ const HIGH_SODIUM_CLASSIC_PATTERN = /tuyo|danggit|pancit canton|instant|longgani
 
 function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
   const { targets, entries, endDate } = ctx
+  const exerciseLogs = ctx.exerciseLogs ?? []
+  const sleepLogs = ctx.sleepLogs ?? []
+  const therapyLogs = ctx.therapyLogs ?? []
+
   const weekDates = lastNDays(endDate, 7)
   const weekSet = new Set(weekDates)
   const weekEntries = entries.filter((e) => weekSet.has(e.date))
+  const weekExercise = exerciseLogs.filter((e) => weekSet.has(e.date))
+  const weekSleep = sleepLogs.filter((e) => weekSet.has(e.date))
+  const weekTherapy = therapyLogs.filter((e) => weekSet.has(e.date))
+
   const byDate = totalsByDate(weekEntries)
   const stats = rangeStats(weekDates, byDate, targets)
 
+  // Daily cross-pillar metrics for selected date
+  const todayExercise = weekExercise.filter((e) => e.date === endDate)
+  const todayBurned = Math.round(todayExercise.reduce((s, e) => s + e.caloriesBurned, 0))
+  const todayExerciseMins = Math.round(todayExercise.reduce((s, e) => s + e.durationMinutes, 0))
+
+  const todaySleep = weekSleep.filter((e) => e.date === endDate)
+  const todaySleepHours =
+    todaySleep.length > 0
+      ? Math.round(todaySleep.reduce((s, e) => s + e.durationHours, 0) * 100) / 100
+      : null
+  const todaySleepQuality =
+    todaySleep.length > 0
+      ? Math.round((todaySleep.reduce((s, e) => s + e.quality, 0) / todaySleep.length) * 10) / 10
+      : null
+
+  const todayTherapy = weekTherapy
+    .filter((e) => e.date === endDate)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  const todayMood = todayTherapy[0]?.mood ?? null
+  const todayStress =
+    todayTherapy.length > 0
+      ? Math.round((todayTherapy.reduce((s, e) => s + e.stressLevel, 0) / todayTherapy.length) * 10) / 10
+      : null
+
   const todayTotals = byDate.get(endDate) ?? EMPTY_TOTALS
-  const todayCalDiff = Math.round(todayTotals.calories - targets.calorieTarget)
+  const todayCalories = Math.round(todayTotals.calories)
+  const adjustedCalorieTarget = targets.calorieTarget + todayBurned
+  const netCalories = todayCalories - todayBurned
+  const todayCalDiff = Math.round(todayCalories - adjustedCalorieTarget)
+
   let todayStatusText = 'No meals logged for this date yet.'
   if (todayTotals.count > 0) {
     if (todayTotals.sodium > targets.sodiumMg) {
       todayStatusText = `Sodium is over your ${targets.sodiumMg.toLocaleString()}mg limit today — balance dinner with low-sodium ulam and water.`
-    } else if (todayCalDiff > targets.calorieTarget * 0.15) {
-      todayStatusText = `You are ${todayCalDiff} kcal above today's target. Keep remaining meals light and protein-focused.`
-    } else if (todayCalDiff < -targets.calorieTarget * 0.25) {
-      todayStatusText = `You still have ${Math.abs(todayCalDiff)} kcal left today — make sure you get enough protein and fiber.`
+    } else if (todayCalDiff > adjustedCalorieTarget * 0.15) {
+      todayStatusText = `Net intake is ${todayCalDiff} kcal above today's ${todayBurned > 0 ? 'exercise-adjusted ' : ''}target. Keep remaining meals light and protein-focused.`
+    } else if (todayCalDiff < -adjustedCalorieTarget * 0.25) {
+      todayStatusText = `You still have ${Math.abs(todayCalDiff)} kcal left today${todayBurned > 0 ? ` (including +${todayBurned} kcal from exercise)` : ''} — prioritize protein and fiber.`
     } else {
-      todayStatusText = 'Today’s intake is tracking nicely with your daily targets.'
+      todayStatusText =
+        todayBurned > 0
+          ? `Tracking nicely — ${todayBurned} kcal burned brings your net intake to ${netCalories} kcal.`
+          : 'Today’s intake is tracking nicely with your daily targets.'
     }
+  } else if (todayBurned > 0) {
+    todayStatusText = `Great movement (${todayExerciseMins} min, ${todayBurned} kcal burned) — log your meals to track net calories.`
   }
 
   const workingWell: string[] = []
@@ -208,6 +273,63 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
   const addSwap = (swap: FilipinoSwap) => {
     if (!swaps.some((s) => s.id === swap.id)) swaps.push(swap)
   }
+
+  // Weekly cross-pillar aggregates
+  const exerciseByDate = new Map<string, { minutes: number; burned: number }>()
+  for (const e of weekExercise) {
+    const cur = exerciseByDate.get(e.date) ?? { minutes: 0, burned: 0 }
+    cur.minutes += e.durationMinutes
+    cur.burned += e.caloriesBurned
+    exerciseByDate.set(e.date, cur)
+  }
+  const exerciseDays = exerciseByDate.size
+  const totalExerciseMins = Math.round(weekExercise.reduce((s, e) => s + e.durationMinutes, 0))
+  const totalExerciseBurned = Math.round(weekExercise.reduce((s, e) => s + e.caloriesBurned, 0))
+
+  const sleepByDate = new Map<string, { hours: number; qualitySum: number; count: number }>()
+  for (const s of weekSleep) {
+    const cur = sleepByDate.get(s.date) ?? { hours: 0, qualitySum: 0, count: 0 }
+    cur.hours += s.durationHours
+    cur.qualitySum += s.quality
+    cur.count += 1
+    sleepByDate.set(s.date, cur)
+  }
+  const sleepDaysCount = sleepByDate.size
+  const avgSleepHours =
+    sleepDaysCount > 0
+      ? Math.round((Array.from(sleepByDate.values()).reduce((s, d) => s + d.hours, 0) / sleepDaysCount) * 10) / 10
+      : 0
+  const shortSleepDates = Array.from(sleepByDate.entries())
+    .filter(([, d]) => d.hours < 7)
+    .map(([date]) => date)
+
+  const therapyByDate = new Map<string, { stressSum: number; count: number; hasHighStress: boolean }>()
+  for (const t of weekTherapy) {
+    const cur = therapyByDate.get(t.date) ?? { stressSum: 0, count: 0, hasHighStress: false }
+    cur.stressSum += t.stressLevel
+    cur.count += 1
+    if (t.stressLevel >= 4 || t.mood === 'Stressed') cur.hasHighStress = true
+    therapyByDate.set(t.date, cur)
+  }
+  const therapyDaysCount = therapyByDate.size
+  const avgStress =
+    therapyDaysCount > 0
+      ? Math.round(
+          (Array.from(therapyByDate.values()).reduce((s, d) => s + d.stressSum / d.count, 0) / therapyDaysCount) * 10,
+        ) / 10
+      : 0
+  const highStressDates = Array.from(therapyByDate.entries())
+    .filter(([, d]) => d.hasHighStress)
+    .map(([date]) => date)
+  const stressEatingCount = weekTherapy.filter((t) =>
+    t.triggers.some((tag) => /cravings|stress eating/i.test(tag)),
+  ).length
+  const totalBreathingMins = Math.round(
+    weekTherapy.reduce((s, t) => s + (t.completedBreathingMinutes ?? 0), 0) * 10,
+  ) / 10
+
+  const hasAnyWeekData =
+    stats.loggedDays > 0 || exerciseDays > 0 || sleepDaysCount > 0 || therapyDaysCount > 0
 
   if (stats.loggedDays === 0) {
     workingWell.push('Profile and Asia-Pacific BMI targets are set up and ready to guide your daily meals.')
@@ -328,18 +450,116 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
       })
     }
 
-    // 9. Calorie adherence vs BMI category
+    // 9. Net calorie adherence vs BMI category (factoring in Exercise burn)
+    const loggedFoodDates = weekDates.filter((d) => (byDate.get(d)?.count ?? 0) > 0)
+    const avgBurnOnFoodDays =
+      loggedFoodDates.length > 0
+        ? loggedFoodDates.reduce((s, d) => s + (exerciseByDate.get(d)?.burned ?? 0), 0) / loggedFoodDates.length
+        : 0
     const avgCal = Math.round(stats.avg.calories)
-    const calRatio = targets.calorieTarget > 0 ? avgCal / targets.calorieTarget : 1
-    if (calRatio >= 0.85 && calRatio <= 1.15) {
-      workingWell.push(`Daily calories are right on target — averaging ${avgCal} kcal vs. your ${targets.calorieTarget} kcal goal.`)
-    } else if ((targets.bmiCategory === 'overweight' || targets.bmiCategory === 'obese') && calRatio > 1.15) {
+    const avgNetCal = Math.round(stats.avg.calories - avgBurnOnFoodDays)
+    const netRatio = targets.calorieTarget > 0 ? avgNetCal / targets.calorieTarget : 1
+    if (netRatio >= 0.85 && netRatio <= 1.15) {
+      if (avgBurnOnFoodDays >= 100 && avgCal > targets.calorieTarget * 1.05) {
+        workingWell.push(
+          `Your workouts (~${Math.round(avgBurnOnFoodDays)} kcal/day burned) boosted your calorie headroom and kept net intake on target (${avgNetCal} net kcal vs. ${targets.calorieTarget} kcal).`,
+        )
+      } else {
+        workingWell.push(`Daily calories are right on target — averaging ${avgNetCal} net kcal vs. your ${targets.calorieTarget} kcal goal.`)
+      }
+    } else if ((targets.bmiCategory === 'overweight' || targets.bmiCategory === 'obese') && netRatio > 1.15) {
       areasToImprove.push(
-        `Average intake (${avgCal} kcal) is above your Asia-Pacific BMI target (${targets.calorieTarget} kcal). Trim portion sizes on rice and fried dishes.`,
+        `Average net intake (${avgNetCal} kcal) is above your Asia-Pacific BMI target (${targets.calorieTarget} kcal). Trim portion sizes on rice and fried dishes or add brisk walking.`,
       )
-    } else if (targets.bmiCategory === 'underweight' && calRatio < 0.85) {
+    } else if (targets.bmiCategory === 'underweight' && netRatio < 0.85) {
       areasToImprove.push(
-        `Average intake (${avgCal} kcal) is below your healthy weight-gain target (${targets.calorieTarget} kcal). Add a protein-rich meryenda.`,
+        `Average net intake (${avgNetCal} kcal) is below your healthy weight-gain target (${targets.calorieTarget} kcal). Add a protein-rich meryenda${avgBurnOnFoodDays > 0 ? ' to refuel after workouts' : ''}.`,
+      )
+    }
+  }
+
+  // --- Cross-Pillar Holistic Insights (Exercise, Sleep, Mental Wellness) ---
+  if (exerciseDays >= 3 || totalExerciseMins >= 150) {
+    workingWell.push(
+      `Strong movement routine — ${totalExerciseMins} active min across ${exerciseDays} days burned ${totalExerciseBurned.toLocaleString()} kcal, expanding your net calorie headroom.`,
+    )
+  } else if (exerciseDays > 0) {
+    workingWell.push(
+      `Good activity momentum (${totalExerciseMins} min, ${totalExerciseBurned} kcal burned this week) — aim for 150+ min/week for heart and metabolic health.`,
+    )
+  } else if (stats.loggedDays > 0) {
+    areasToImprove.push(
+      'No workouts logged in the past 7 days — even 20–30 min of brisk walking, home bodyweight circuits, or chores boosts net calorie headroom.',
+    )
+  }
+
+  if (sleepDaysCount > 0) {
+    if (avgSleepHours >= 7 && avgSleepHours <= 9) {
+      workingWell.push(
+        `Solid recovery — averaging ${avgSleepHours}h sleep across ${sleepDaysCount} logged ${sleepDaysCount === 1 ? 'night' : 'nights'} supports appetite control and energy.`,
+      )
+    } else if (shortSleepDates.length > 0) {
+      const shortSleepFoodDays = shortSleepDates.filter((d) => (byDate.get(d)?.count ?? 0) > 0)
+      const shortSleepSodiumAvg =
+        shortSleepFoodDays.length > 0
+          ? Math.round(
+              shortSleepFoodDays.reduce((s, d) => s + (byDate.get(d)?.sodium ?? 0), 0) / shortSleepFoodDays.length,
+            )
+          : 0
+      const shortSleepSugaryCount = weekEntries.filter(
+        (e) =>
+          shortSleepDates.includes(e.date) &&
+          (e.healthTags.some((t) => t === 'Added Sugar' || t === 'High Sugar') ||
+            SUGARY_DRINK_PATTERN.test(e.name) ||
+            SWEET_SNACK_PATTERN.test(e.name)),
+      ).length
+
+      if (shortSleepFoodDays.length > 0 && (shortSleepSodiumAvg > targets.sodiumMg || shortSleepSugaryCount > 0)) {
+        areasToImprove.push(
+          `Short sleep (<7h on ${shortSleepDates.length} ${shortSleepDates.length === 1 ? 'night' : 'nights'}) coincided with ${shortSleepSugaryCount > 0 ? `${shortSleepSugaryCount} sweet craving(s)` : 'elevated sodium'}${shortSleepSodiumAvg > targets.sodiumMg ? ` (~${shortSleepSodiumAvg.toLocaleString()}mg sodium)` : ''} — prioritize 7–9h to steady hunger hormones.`,
+        )
+        addSwap({
+          id: 'sleep-cravings-swap',
+          trigger: 'Short sleep nights (<7h) & next-day cravings',
+          swap: 'Swap late-afternoon 3-in-1 coffee or salty snacks for warm salabat/water + a boiled egg and a 30-min earlier wind-down',
+          reason: 'Better sleep lowers ghrelin-driven sugar and sodium cravings the next day.',
+        })
+      } else {
+        areasToImprove.push(
+          `Sleep averaged ${avgSleepHours}h across ${sleepDaysCount} logged ${sleepDaysCount === 1 ? 'night' : 'nights'} (below the 7–9h target), which can drive next-day carb and sodium cravings.`,
+        )
+      }
+    }
+  }
+
+  if (therapyDaysCount > 0) {
+    if (totalBreathingMins > 0 || (therapyDaysCount >= 2 && avgStress <= 2.5)) {
+      workingWell.push(
+        `Healthy stress management — averaging ${avgStress}/5 stress${totalBreathingMins > 0 ? ` with ${totalBreathingMins} min of guided breathing` : ''}.`,
+      )
+    }
+
+    const highStressSugary = weekEntries.filter(
+      (e) =>
+        highStressDates.includes(e.date) &&
+        (e.healthTags.some((t) => t === 'Added Sugar' || t === 'High Sugar') ||
+          SUGARY_DRINK_PATTERN.test(e.name) ||
+          SWEET_SNACK_PATTERN.test(e.name)),
+    ).length
+
+    if (stressEatingCount > 0 || (highStressDates.length > 0 && highStressSugary > 0)) {
+      areasToImprove.push(
+        `Stress-eating pattern noticed (${stressEatingCount > 0 ? `${stressEatingCount} craving/stress-eating check-in(s)` : `high stress on ${highStressDates.length} day(s)`}) — try a 2-min Box Breathing reset before snacking.`,
+      )
+      addSwap({
+        id: 'stress-eating-swap',
+        trigger: 'High stress or cravings/stress eating',
+        swap: 'Do 2 minutes of Box Breathing + chilled water or boiled saba before reaching for sweet or salty meryenda',
+        reason: 'Interrupts the cortisol-craving loop without feeling deprived.',
+      })
+    } else if (highStressDates.length >= 2 || avgStress >= 3.8) {
+      areasToImprove.push(
+        `Elevated stress this week (avg ${avgStress}/5 across ${therapyDaysCount} check-in days) — schedule short 4-7-8 breathing breaks to protect recovery and sleep.`,
       )
     }
   }
@@ -389,7 +609,7 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
   }
 
   if (workingWell.length === 0) {
-    workingWell.push('You have started logging your meals — awareness is the strongest first step.')
+    workingWell.push('You have started logging your health habits — awareness is the strongest first step.')
   }
 
   return {
@@ -397,9 +617,18 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
     generatedAt: new Date().toISOString(),
     periodLabel: `Last 7 days ending ${endDate}`,
     loggedDaysCount: stats.loggedDays,
+    hasAnyWeekData,
     todaySummary: {
-      calories: Math.round(todayTotals.calories),
+      calories: todayCalories,
       calorieTarget: targets.calorieTarget,
+      caloriesBurned: todayBurned,
+      adjustedCalorieTarget,
+      netCalories,
+      exerciseMinutes: todayExerciseMins,
+      sleepHours: todaySleepHours,
+      sleepQuality: todaySleepQuality,
+      mood: todayMood,
+      stressLevel: todayStress,
       protein: Math.round(todayTotals.protein),
       proteinTarget: targets.proteinG,
       sodium: Math.round(todayTotals.sodium),
@@ -407,8 +636,8 @@ function generateLocalInsights(ctx: InsightsContext): HealthInsightsReport {
       statusText: todayStatusText,
     },
     bmiGuidance: BMI_GUIDANCE[targets.bmiCategory],
-    workingWell,
-    areasToImprove,
+    workingWell: workingWell.slice(0, 6),
+    areasToImprove: areasToImprove.slice(0, 6),
     swaps: swaps.slice(0, 4),
   }
 }
@@ -442,20 +671,47 @@ function weekEntriesFor(ctx: InsightsContext): FoodEntry[] {
   return ctx.entries.filter((e) => weekSet.has(e.date))
 }
 
+function weekExerciseFor(ctx: InsightsContext): ExerciseEntry[] {
+  const weekSet = new Set(lastNDays(ctx.endDate, 7))
+  return (ctx.exerciseLogs ?? []).filter((e) => weekSet.has(e.date))
+}
+
+function weekSleepFor(ctx: InsightsContext): SleepEntry[] {
+  const weekSet = new Set(lastNDays(ctx.endDate, 7))
+  return (ctx.sleepLogs ?? []).filter((e) => weekSet.has(e.date))
+}
+
+function weekTherapyFor(ctx: InsightsContext): TherapyEntry[] {
+  const weekSet = new Set(lastNDays(ctx.endDate, 7))
+  return (ctx.therapyLogs ?? []).filter((e) => weekSet.has(e.date))
+}
+
 /**
  * Signature of everything that affects the AI answer: selected date, model,
- * targets/profile biometrics, and the last 7 days of logs. Any change to a
- * logged meal (add / edit serving / delete) produces a new signature.
+ * targets/profile biometrics, and the last 7 days of Food, Exercise, Sleep,
+ * and Therapy logs. Any change produces a new signature.
  */
 export function insightsCacheKey(ctx: InsightsContext, model: GeminiModel): string {
   const t = ctx.targets
   const p = ctx.profile
-  const logs = weekEntriesFor(ctx)
+  const foodSig = weekEntriesFor(ctx)
     .map((e) => `${e.id}:${e.date}:${e.mealType}:${e.calories}:${e.protein}:${e.carbs}:${e.fat}:${e.sodium}`)
     .sort()
     .join('|')
+  const exerciseSig = weekExerciseFor(ctx)
+    .map((e) => `${e.id}:${e.date}:${e.activityName}:${e.durationMinutes}:${e.caloriesBurned}:${e.intensity}`)
+    .sort()
+    .join('|')
+  const sleepSig = weekSleepFor(ctx)
+    .map((e) => `${e.id}:${e.date}:${e.bedtime}:${e.wakeTime}:${e.durationHours}:${e.quality}:${e.tags.join(',')}`)
+    .sort()
+    .join('|')
+  const therapySig = weekTherapyFor(ctx)
+    .map((e) => `${e.id}:${e.date}:${e.mood}:${e.stressLevel}:${e.triggers.join(',')}:${e.completedBreathingMinutes ?? 0}`)
+    .sort()
+    .join('|')
   const profileSig = `${p.age}:${p.sex}:${p.weightKg}:${p.heightCm}:${p.activity}:${t.calorieTarget}:${t.proteinG}:${t.carbsG}:${t.fatG}:${t.sodiumMg}`
-  return `${ctx.endDate}|${model}|${hashString(profileSig + '#' + logs)}`
+  return `${ctx.endDate}|${model}|${hashString([profileSig, foodSig, exerciseSig, sleepSig, therapySig].join('#'))}`
 }
 
 type AiCache = Record<string, HealthInsightsReport>
@@ -480,22 +736,30 @@ export function getCachedAiInsights(ctx: InsightsContext, model: GeminiModel = D
   return readAiCache()[insightsCacheKey(ctx, model)] ?? null
 }
 
-const COACH_SYSTEM_INSTRUCTION = `You are "Kalusugan Coach", a friendly, evidence-based nutrition coach for Filipino adults.
+const COACH_SYSTEM_INSTRUCTION = `You are "Kalusugan Coach", a friendly, evidence-based holistic wellness and nutrition coach for Filipino adults across Food, Exercise, Sleep, and Mental Wellness.
 Rules:
 - Use WHO Asia-Pacific BMI cutoffs (<18.5 underweight, 18.5-22.9 normal, 23.0-24.9 overweight, >=25.0 obese).
-- Base every point ONLY on the provided targets and logged meals. Cite real numbers and real dish names from the logs.
-- Recommend practical, affordable Filipino foods and swaps (e.g. half rice + extra gulay, brewed barako instead of 3-in-1, tinola/sinigang, grilled isda, monggo, kamote, saba).
+- Base every point ONLY on the provided targets and 7-day logs (meals, exercise, sleep, mood/stress). Cite real numbers, activities, and real dish names from the logs.
+- Connect insights across pillars whenever data is present:
+  * How workouts expand net calorie headroom (Food In - Exercise Burned = Net Calories vs. Base Target).
+  * How short sleep nights (<7h) or low sleep quality impact next-day sugar/sodium cravings and energy.
+  * How elevated stress (4-5/5) or "Cravings/Stress Eating" triggers relate to snacking, and praise guided breathing or recovery habits.
+- Recommend practical, affordable Filipino foods, habits, and swaps (e.g. half rice + extra gulay, brewed barako instead of 3-in-1, tinola/sinigang, grilled isda, monggo, kamote, saba, brisk walking, Box Breathing before snacking).
 - Keep sodium under the provided daily limit; call out toyo/patis/bagoong, instant noodles and cured meats when relevant.
-- Be encouraging and non-judgmental. No medical diagnoses; suggest consulting a doctor or RND only for clear red flags.
-- If few days are logged, say so and keep advice general but still Filipino-specific.
-- Each list item is one short sentence (max ~30 words). Give 2-5 items per list and 2-4 swaps.
-- coachSummary: 2-3 sentences, second person, mention their BMI category goal.`
+- Be encouraging and non-judgmental. No medical diagnoses; suggest consulting a doctor, RND, or mental health professional only for clear red flags.
+- If a pillar has no logs yet, focus on what IS logged without inventing numbers.
+- Each list item is one short sentence (max ~32 words). Give 2-5 items per list and 2-4 swaps.
+- coachSummary: 2-3 sentences, second person, tie together their Asia-Pacific BMI goal and holistic 7-day habits.`
 
 function buildCoachPrompt(ctx: InsightsContext, local: HealthInsightsReport): string {
   const { profile, targets, endDate } = ctx
   const week = lastNDays(endDate, 7)
   const weekEntries = weekEntriesFor(ctx)
+  const weekExercise = weekExerciseFor(ctx)
+  const weekSleep = weekSleepFor(ctx)
+  const weekTherapy = weekTherapyFor(ctx)
   const byDate = totalsByDate(weekEntries)
+
   const days = week.map((date) => {
     const t = byDate.get(date)
     const meals = weekEntries
@@ -511,17 +775,58 @@ function buildCoachPrompt(ctx: InsightsContext, local: HealthInsightsReport): st
         sodium_mg: e.sodium,
         tags: e.healthTags,
       }))
+    const workouts = weekExercise
+      .filter((e) => e.date === date)
+      .map((e) => ({
+        activity: e.activityName,
+        category: e.category,
+        minutes: e.durationMinutes,
+        intensity: e.intensity,
+        burned_kcal: e.caloriesBurned,
+      }))
+    const burnedTotal = workouts.reduce((s, w) => s + w.burned_kcal, 0)
+    const sleepSessions = weekSleep
+      .filter((e) => e.date === date)
+      .map((e) => ({
+        bedtime: e.bedtime,
+        wakeTime: e.wakeTime,
+        hours: e.durationHours,
+        quality: e.quality,
+        tags: e.tags,
+      }))
+    const wellnessCheckIns = weekTherapy
+      .filter((e) => e.date === date)
+      .map((e) => ({
+        mood: e.mood,
+        stressLevel: e.stressLevel,
+        triggers: e.triggers,
+        breathingMinutes: e.completedBreathingMinutes ?? 0,
+      }))
+
+    const foodKcal = t ? Math.round(t.calories) : 0
     return {
       date,
-      logged: meals.length > 0,
-      totals: t
-        ? { kcal: Math.round(t.calories), protein_g: Math.round(t.protein), carbs_g: Math.round(t.carbs), fat_g: Math.round(t.fat), sodium_mg: Math.round(t.sodium) }
+      loggedMeals: meals.length > 0,
+      nutritionTotals: t
+        ? {
+            kcal: foodKcal,
+            burned_kcal: burnedTotal,
+            net_kcal: foodKcal - burnedTotal,
+            adjustedTarget_kcal: targets.calorieTarget + burnedTotal,
+            protein_g: Math.round(t.protein),
+            carbs_g: Math.round(t.carbs),
+            fat_g: Math.round(t.fat),
+            sodium_mg: Math.round(t.sodium),
+          }
         : null,
       meals,
+      exercise: workouts,
+      sleep: sleepSessions,
+      wellness: wellnessCheckIns,
     }
   })
 
-  // Name is intentionally omitted — only the biometrics needed for coaching are sent.
+  // Name and private reflection notes are omitted — only structured coaching signals are sent.
   const payload = {
     user: {
       age: profile.age,
@@ -540,9 +845,18 @@ function buildCoachPrompt(ctx: InsightsContext, local: HealthInsightsReport): st
       carbs_g: targets.carbsG,
       fat_g: targets.fatG,
       sodiumLimit_mg: targets.sodiumMg,
+      sleepTargetHours: '7-9',
     },
     selectedDate: endDate,
-    loggedDays: local.loggedDaysCount,
+    loggedMealDays: local.loggedDaysCount,
+    holistic7DayCounts: {
+      mealEntries: weekEntries.length,
+      exerciseSessions: weekExercise.length,
+      totalExerciseMinutes: weekExercise.reduce((s, e) => s + e.durationMinutes, 0),
+      totalCaloriesBurned: weekExercise.reduce((s, e) => s + e.caloriesBurned, 0),
+      sleepLogs: weekSleep.length,
+      wellnessCheckIns: weekTherapy.length,
+    },
     last7Days: days,
     offlineAnalyzerFindings: {
       whatIsWorking: local.workingWell,
@@ -550,8 +864,8 @@ function buildCoachPrompt(ctx: InsightsContext, local: HealthInsightsReport): st
     },
   }
 
-  return `Analyze this user's last 7 days of logged Filipino meals against their targets and return personalized coaching.
-The offlineAnalyzerFindings are rule-based hints; confirm, refine, or correct them using the actual data.
+  return `Analyze this user's last 7 days across Filipino meals, exercise, sleep, and mood/stress against their targets and return personalized cross-pillar coaching.
+The offlineAnalyzerFindings are rule-based hints; confirm, refine, or expand them with cross-pillar connections from the actual data.
 
 DATA:
 ${JSON.stringify(payload)}`
